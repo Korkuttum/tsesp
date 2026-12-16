@@ -883,6 +883,13 @@ static void peer_tag(char *tag, size_t cap, peer_entry *e) {
         snprintf(tag, cap, "<span class='tag none'>%s</span>", T("bağlantı yok", "no connection"));
 }
 
+static const char *restart_form(void) {
+    return T("<form method=POST action=/restart onsubmit=\"return confirm('Cihaz yeniden başlatılsın mı?')\">"
+             "<button type=submit>Yeniden başlat</button></form>",
+             "<form method=POST action=/restart onsubmit=\"return confirm('Restart the device?')\">"
+             "<button type=submit>Restart</button></form>");
+}
+
 static esp_err_t get_status(httpd_req_t *req) {
     // The panels are rendered in order and the settings one is last, so when
     // this runs out it is the update form that disappears - the one control
@@ -1376,7 +1383,7 @@ static esp_err_t get_status(httpd_req_t *req) {
             T("Yükle ve yeniden başlat", "Upload and restart"));
     }
     o += snprintf(page + o, room(cap, o),
-        "<h2>Tailscale</h2>"
+        "%s<h2>Tailscale</h2>"
         "<p class=hint>%s</p>"
         "<form method=POST action=/rejoin>"
         "<button type=submit>%s</button></form>"
@@ -1385,6 +1392,7 @@ static esp_err_t get_status(httpd_req_t *req) {
         "<form method=POST action=/forget onsubmit=\"return confirm('%s')\">"
         "<button class=danger type=submit>%s</button></form>"
         "</div>",
+        restart_form(),
         T("Cihazın tailnet kimliğini siler ve yeni bir giriş bağlantısı üretir. "
           "Wi-Fi ayarları korunur.",
           "Erases the device's tailnet identity and generates a new login link. "
@@ -1533,7 +1541,7 @@ static esp_err_t get_settings(httpd_req_t *req) {
             "<div class=cell><div class=k>%s</div><div class=v>%d</div></div>"
             "<div class=cell><div class=k>%s</div><div class=v>%s</div></div>"
             "</div>"
-            "<h2>Tailnet</h2>"
+            "%s<h2>Tailnet</h2>"
             "<p class=sub>%s</p>"
             "<form method=POST action=/rejoin>"
             "<button type=submit>%s</button></form>"
@@ -1549,6 +1557,7 @@ static esp_err_t get_settings(httpd_req_t *req) {
             T("İnternetten görünen adres", "Public address as seen from the internet"), pub,
             T("UDP portu", "UDP port"), MAGIC_PORT,
             T("Kayit", "Registration"), device_is_registered() ? T("kayitli", "registered") : T("kayitli degil", "not registered"),
+            restart_form(),
             T("Kimligi silip yeniden kaydolur. Wi-Fi ayarlari kalir.",
               "Erases the identity and re-registers. Wi-Fi settings are kept."),
             T("Tailnet'e yeniden kaydol", "Rejoin the tailnet"),
@@ -1653,6 +1662,21 @@ static esp_err_t post_rejoin(httpd_req_t *req) {
           "The tailnet identity was erased. The device will restart and generate a new "
           "login link. Wi-Fi settings are kept."));
     httpd_resp_sendstr(req, body);
+    vTaskDelay(pdMS_TO_TICKS(800));
+    esp_restart();
+    return ESP_OK;
+}
+
+static esp_err_t post_restart(httpd_req_t *req) {
+    resolve_lang(req);
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    // Rebooting a trial image would roll it back.
+    if (ota_running_state() == OTA_IMG_TRIAL) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, T("Yazılım onaylanana kadar bekleyin.",
+                                        "Wait for the firmware to be confirmed."));
+    }
+    httpd_resp_sendstr(req, T("Cihaz yeniden başlıyor.", "Device restarting."));
     vTaskDelay(pdMS_TO_TICKS(800));
     esp_restart();
     return ESP_OK;
@@ -1817,6 +1841,7 @@ esp_err_t portal_start(bool captive) {
         httpd_uri_t save = { .uri = "/save", .method = HTTP_POST, .handler = post_save };
         httpd_uri_t forget = { .uri = "/forget", .method = HTTP_POST, .handler = post_forget };
         httpd_uri_t settings = { .uri = "/settings", .method = HTTP_GET, .handler = get_settings };
+        httpd_uri_t restart = { .uri = "/restart", .method = HTTP_POST, .handler = post_restart };
         httpd_uri_t rejoin = { .uri = "/rejoin", .method = HTTP_POST, .handler = post_rejoin };
         httpd_uri_t lang = { .uri = "/lang", .method = HTTP_POST, .handler = post_lang };
         httpd_uri_t speedtest = { .uri = "/api/speedtest", .method = HTTP_GET, .handler = get_speedtest };
@@ -1836,6 +1861,7 @@ esp_err_t portal_start(bool captive) {
         httpd_register_uri_handler(s_server, &forget);
         httpd_register_uri_handler(s_server, &lang);
         if (!captive) httpd_register_uri_handler(s_server, &settings);
+        if (!captive) httpd_register_uri_handler(s_server, &restart);
         if (!captive) httpd_register_uri_handler(s_server, &rejoin);
         if (!captive) httpd_register_uri_handler(s_server, &speedtest);
         httpd_register_uri_handler(s_server, &ota);
